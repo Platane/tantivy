@@ -34,7 +34,7 @@ mod iterable;
 pub(crate) mod utils;
 mod value;
 
-pub use column::{BytesColumn, Column, StrColumn};
+pub use column::{BytesColumn, Column, StrColumn, random_tie_breaker_u128_start};
 #[cfg(feature = "plain_codec")]
 pub use column::{PlainBytesColumn, PlainStrColumn, PlainValueReader};
 pub use column_index::ColumnIndex;
