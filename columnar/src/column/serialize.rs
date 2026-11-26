@@ -49,12 +49,16 @@ pub(crate) fn serialize_generated_tie_breaker_column(
     Ok(())
 }
 
+pub fn random_tie_breaker_u128_start(num_docs: u32) -> u128 {
+    let max_start = u128::MAX - u128::from(num_docs);
+    rand::rng().random_range(0..=max_start)
+}
+
 pub(crate) fn serialize_generated_tie_breaker_u128_column(
     num_docs: u32,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let max_start = u128::MAX - u128::from(num_docs);
-    let start: u128 = rand::rng().random_range(0..=max_start);
+    let start = random_tie_breaker_u128_start(num_docs);
     serialize_generated_tie_breaker_u128_column_with_start(start, num_docs, output)
 }
 

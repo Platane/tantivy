@@ -154,8 +154,7 @@ impl SegmentWriter {
                 entry.field_type(),
                 crate::schema::FieldType::TieBreaker128Indexed
             ) {
-                let max_start = u128::MAX - u128::from(max_doc);
-                let start: u128 = rand::Rng::random_range(&mut rand::rng(), 0..=max_start);
+                let start = columnar::column::random_tie_breaker_u128_start(max_doc);
                 inverted_index.set_tie_breaker_u128_start(field, start);
                 fast_fields
                     .writer_mut()
