@@ -3,7 +3,7 @@ mod column_writers;
 mod serializer;
 mod value_index;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::Ipv6Addr;
 
@@ -56,7 +56,7 @@ pub struct ColumnarWriter {
     bytes_field_hash_map: ArenaHashMap,
     str_field_hash_map: ArenaHashMap,
     generated_tie_breaker_columns: HashSet<Vec<u8>>,
-    generated_tie_breaker_u128_columns: HashSet<Vec<u8>>,
+    generated_tie_breaker_u128_columns: HashMap<Vec<u8>, Option<u128>>,
     arena: MemoryArena,
     // Dictionaries used to store dictionary-encoded values.
     dictionaries: Vec<DictionaryBuilder>,
@@ -224,7 +224,16 @@ impl ColumnarWriter {
     pub fn record_tie_breaker_u128_column(&mut self, column_name: &str) {
         self.record_column_type(column_name, ColumnType::IpAddr, false);
         self.generated_tie_breaker_u128_columns
-            .insert(column_name.as_bytes().to_vec());
+            .entry(column_name.as_bytes().to_vec())
+            .or_insert(None);
+    }
+
+    /// Sets an explicit starting value for a generated `u128` column so the inverted index and
+    /// fast field share the exact same post-clustering sequence.
+    pub fn set_tie_breaker_u128_start(&mut self, column_name: &str, start: u128) {
+        self.record_column_type(column_name, ColumnType::IpAddr, false);
+        self.generated_tie_breaker_u128_columns
+            .insert(column_name.as_bytes().to_vec(), Some(start));
     }
 
     pub fn record_numerical<T: Into<NumericalValue> + Copy>(
@@ -400,14 +409,25 @@ impl ColumnarWriter {
                 ColumnType::IpAddr => {
                     let mut column_serializer =
                         serializer.start_serialize_column(column_name, ColumnType::IpAddr);
-                    if self
+                    if let Some(&start_opt) = self
                         .generated_tie_breaker_u128_columns
-                        .contains(column_name)
+                        .get(column_name)
                     {
-                        crate::column::serialize_generated_tie_breaker_u128_column(
-                            num_docs,
-                            &mut column_serializer,
-                        )?;
+                        match start_opt {
+                            Some(start) => {
+                                crate::column::serialize_generated_tie_breaker_u128_column_with_start(
+                                    start,
+                                    num_docs,
+                                    &mut column_serializer,
+                                )?;
+                            }
+                            None => {
+                                crate::column::serialize_generated_tie_breaker_u128_column(
+                                    num_docs,
+                                    &mut column_serializer,
+                                )?;
+                            }
+                        }
                     } else {
                         let column_writer: ColumnWriter = self.ip_addr_field_hash_map.read(addr);
                         let cardinality = column_writer.get_cardinality(num_docs);

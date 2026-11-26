@@ -55,6 +55,14 @@ pub(crate) fn serialize_generated_tie_breaker_u128_column(
 ) -> io::Result<()> {
     let max_start = u128::MAX - u128::from(num_docs);
     let start: u128 = rand::rng().random_range(0..=max_start);
+    serialize_generated_tie_breaker_u128_column_with_start(start, num_docs, output)
+}
+
+pub(crate) fn serialize_generated_tie_breaker_u128_column_with_start(
+    start: u128,
+    num_docs: u32,
+    output: &mut impl Write,
+) -> io::Result<()> {
     let column_index_num_bytes = serialize_column_index(SerializableColumnIndex::Full, output)?;
     crate::column_values::serialize_contiguous_column_values_u128(start, num_docs, output)?;
     output.write_all(&column_index_num_bytes.to_le_bytes())?;

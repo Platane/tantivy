@@ -77,6 +77,13 @@ impl SchemaBuilder {
         self.add_field(FieldEntry::new_tie_breaker_u128(field_name_str.to_string()))
     }
 
+    /// Adds a new indexed + fast generated 128-bit tie-breaker field (`IpAddr`).
+    pub fn add_tie_breaker_u128_indexed_field(&mut self, field_name_str: &str) -> Field {
+        self.add_field(FieldEntry::new_tie_breaker_u128_indexed(
+            field_name_str.to_string(),
+        ))
+    }
+
     /// Adds a new i64 field.
     /// Returns the associated field handle
     ///

@@ -524,7 +524,7 @@ impl QueryParser {
                     .map_err(QueryParserError::ExpectedBase64)?;
                 Ok(Term::from_field_bytes(field, &bytes))
             }
-            FieldType::IpAddr(_) | FieldType::TieBreaker128 => {
+            FieldType::IpAddr(_) | FieldType::TieBreaker128 | FieldType::TieBreaker128Indexed => {
                 let ip_v6 = IpAddr::from_str(phrase)?.into_ipv6_addr();
                 Ok(Term::from_field_ip_addr(field, ip_v6))
             }
@@ -630,7 +630,7 @@ impl QueryParser {
                 let bytes_term = Term::from_field_bytes(field, &bytes);
                 Ok(vec![LogicalLiteral::Term(bytes_term)])
             }
-            FieldType::IpAddr(_) => {
+            FieldType::IpAddr(_) | FieldType::TieBreaker128Indexed => {
                 let ip_v6 = IpAddr::from_str(phrase)?.into_ipv6_addr();
                 let term = Term::from_field_ip_addr(field, ip_v6);
                 Ok(vec![LogicalLiteral::Term(term)])

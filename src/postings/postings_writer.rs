@@ -52,6 +52,8 @@ pub(crate) fn serialize_postings(
     per_field_postings_writers: &PerFieldPostingsWriter,
     fieldnorm_readers: FieldNormReaders,
     doc_id_map: Option<&DocIdMapping>,
+    generated_tie_breaker_u128_starts: &[(Field, u128)],
+    max_doc: DocId,
     serializer: &mut InvertedIndexSerializer,
 ) -> crate::Result<()> {
     // Replace unordered ids by ordered ids to be able to sort
@@ -91,6 +93,22 @@ pub(crate) fn serialize_postings(
             &ctx,
             &mut field_serializer,
         )?;
+        field_serializer.close()?;
+    }
+
+    for &(field, start) in generated_tie_breaker_u128_starts {
+        if max_doc == 0 {
+            continue;
+        }
+        let fieldnorm_reader = fieldnorm_readers.get_field(field)?;
+        let mut field_serializer =
+            serializer.new_field(field, u64::from(max_doc), fieldnorm_reader)?;
+        for doc_id in 0..max_doc {
+            let val = start + u128::from(doc_id);
+            field_serializer.new_term(&val.to_be_bytes(), 1, false)?;
+            field_serializer.write_doc(doc_id, 1, &[]);
+            field_serializer.close_term()?;
+        }
         field_serializer.close()?;
     }
 

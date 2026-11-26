@@ -226,6 +226,76 @@ mod tests {
     }
 
     #[test]
+    fn test_generated_tie_breaker_u128_indexed_lookup_and_merge() {
+        use crate::collector::TopDocs;
+        use crate::query::TermQuery;
+        use crate::schema::{IndexRecordOption, Term, Value};
+        use crate::Index;
+
+        let mut schema_builder = Schema::builder();
+        let seq = schema_builder.add_u64_field("seq", STORED);
+        let event_id = schema_builder.add_tie_breaker_u128_indexed_field("event_id");
+        let schema = schema_builder.build();
+        let entry = schema.get_field_entry(event_id);
+        assert!(matches!(
+            entry.field_type(),
+            FieldType::TieBreaker128Indexed
+        ));
+        assert!(entry.is_fast());
+        assert!(entry.is_indexed());
+        assert!(!entry.is_stored());
+
+        let index = Index::create_in_ram(schema.clone());
+        let mut writer = index.writer_for_tests().unwrap();
+        writer.set_merge_policy(Box::new(NoMergePolicy));
+        for wave in 0..2u64 {
+            for i in 0..500u64 {
+                writer.add_document(doc!(seq => wave * 1000 + i)).unwrap();
+            }
+            writer.commit().unwrap();
+        }
+
+        let reader = index.reader().unwrap();
+        let searcher = reader.searcher();
+        assert_eq!(searcher.segment_readers().len(), 2);
+        let mut expected = Vec::new();
+        for seg in searcher.segment_readers() {
+            let col = seg.fast_fields().ip_addr("event_id").unwrap();
+            let store = seg.get_store_reader(1).unwrap();
+            for doc_id in 0..seg.num_docs() {
+                let ip = col.first(doc_id).unwrap();
+                let stored: TantivyDocument = store.get(doc_id).unwrap();
+                let seq_val = stored.get_first(seq).unwrap().as_u64().unwrap();
+                expected.push((seq_val, ip));
+            }
+        }
+        assert_eq!(expected.len(), 1_000);
+
+        // Merge both segments and verify every doc is found via inverted-index TermQuery.
+        let segment_ids: Vec<_> = index.searchable_segment_ids().unwrap();
+        writer.merge(&segment_ids).wait().unwrap();
+        reader.reload().unwrap();
+        let merged_searcher = reader.searcher();
+        assert_eq!(merged_searcher.segment_readers().len(), 1);
+        for &(seq_val, ip) in expected.iter().step_by(17) {
+            let term = Term::from_field_ip_addr(event_id, ip);
+            let query = TermQuery::new(term, IndexRecordOption::Basic);
+            let hits = merged_searcher
+                .search(&query, &TopDocs::with_limit(5).order_by_score())
+                .unwrap();
+            assert_eq!(hits.len(), 1, "expected 1 hit for seq={seq_val}");
+            let doc_addr = hits[0].1;
+            let doc: TantivyDocument = merged_searcher.doc(doc_addr).unwrap();
+            assert_eq!(doc.get_first(seq).unwrap().as_u64(), Some(seq_val));
+            let seg = merged_searcher.segment_reader(doc_addr.segment_ord);
+            assert_eq!(
+                seg.fast_fields().ip_addr("event_id").unwrap().first(doc_addr.doc_id),
+                Some(ip)
+            );
+        }
+    }
+
+    #[test]
     fn test_intfastfield_large() {
         let path = Path::new("test");
         let directory: RamDirectory = RamDirectory::create();

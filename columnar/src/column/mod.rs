@@ -19,6 +19,7 @@ pub use serialize::{
 };
 pub(crate) use serialize::{
     serialize_generated_tie_breaker_column, serialize_generated_tie_breaker_u128_column,
+    serialize_generated_tie_breaker_u128_column_with_start,
 };
 
 use crate::column_index::{ColumnIndex, Set};

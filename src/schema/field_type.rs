@@ -199,6 +199,9 @@ pub enum FieldType {
     /// Values are generated per segment in final post-clustering document order and preserved
     /// across merges.
     TieBreaker128,
+    /// Generated 128-bit tie-breaker field that is both fast (`CompactSpaceU64`) and indexed
+    /// (`Basic` postings, no fieldnorms, not stored).
+    TieBreaker128Indexed,
     /// Signed 64-bits integers 64 field type configuration
     I64(NumericOptions),
     /// 64-bits float 64 field type configuration
@@ -234,7 +237,9 @@ impl FieldType {
             FieldType::Facet(_) => Type::Facet,
             FieldType::Bytes(_) => Type::Bytes,
             FieldType::JsonObject(_) => Type::Json,
-            FieldType::IpAddr(_) | FieldType::TieBreaker128 => Type::IpAddr,
+            FieldType::IpAddr(_) | FieldType::TieBreaker128 | FieldType::TieBreaker128Indexed => {
+                Type::IpAddr
+            }
             FieldType::Custom(_) => Type::Custom,
         }
     }
@@ -251,7 +256,10 @@ impl FieldType {
 
     /// returns true if this is an ip address field
     pub fn is_ip_addr(&self) -> bool {
-        matches!(self, FieldType::IpAddr(_) | FieldType::TieBreaker128)
+        matches!(
+            self,
+            FieldType::IpAddr(_) | FieldType::TieBreaker128 | FieldType::TieBreaker128Indexed
+        )
     }
 
     /// returns true if this is an str field
@@ -282,6 +290,7 @@ impl FieldType {
             FieldType::Bytes(ref bytes_options) => bytes_options.is_indexed(),
             FieldType::JsonObject(ref json_object_options) => json_object_options.is_indexed(),
             FieldType::IpAddr(ref ip_addr_options) => ip_addr_options.is_indexed(),
+            FieldType::TieBreaker128Indexed => true,
             FieldType::TieBreaker | FieldType::TieBreaker128 | FieldType::Custom(_) => false,
         }
     }
@@ -320,7 +329,9 @@ impl FieldType {
             FieldType::IpAddr(ref ip_addr_options) => ip_addr_options.is_fast(),
             FieldType::Facet(_) => true,
             FieldType::JsonObject(ref json_object_options) => json_object_options.is_fast(),
-            FieldType::TieBreaker | FieldType::TieBreaker128 => true,
+            FieldType::TieBreaker
+            | FieldType::TieBreaker128
+            | FieldType::TieBreaker128Indexed => true,
             FieldType::Custom(_) => false,
         }
     }
@@ -341,7 +352,10 @@ impl FieldType {
             FieldType::Bytes(ref bytes_options) => bytes_options.fieldnorms(),
             FieldType::JsonObject(ref _json_object_options) => false,
             FieldType::IpAddr(ref ip_addr_options) => ip_addr_options.fieldnorms(),
-            FieldType::TieBreaker | FieldType::TieBreaker128 | FieldType::Custom(_) => false,
+            FieldType::TieBreaker
+            | FieldType::TieBreaker128
+            | FieldType::TieBreaker128Indexed
+            | FieldType::Custom(_) => false,
         }
     }
 
@@ -393,6 +407,7 @@ impl FieldType {
                     None
                 }
             }
+            FieldType::TieBreaker128Indexed => Some(IndexRecordOption::Basic),
             FieldType::TieBreaker | FieldType::TieBreaker128 | FieldType::Custom(_) => None,
         }
     }
@@ -502,12 +517,12 @@ impl FieldType {
 
                     Ok(OwnedValue::IpAddr(ip_addr.into_ipv6_addr()))
                 }
-                FieldType::TieBreaker | FieldType::TieBreaker128 => {
-                    Err(ValueParsingError::TypeError {
-                        expected: "a generated tie-breaker field",
-                        json: JsonValue::String(field_text),
-                    })
-                }
+                FieldType::TieBreaker
+                | FieldType::TieBreaker128
+                | FieldType::TieBreaker128Indexed => Err(ValueParsingError::TypeError {
+                    expected: "a generated tie-breaker field",
+                    json: JsonValue::String(field_text),
+                }),
                 FieldType::Custom(_) => Err(custom_not_json_error(JsonValue::String(field_text))),
             },
             JsonValue::Number(field_val_num) => match self {
@@ -567,12 +582,12 @@ impl FieldType {
                     expected: "a string with an ip addr",
                     json: JsonValue::Number(field_val_num),
                 }),
-                FieldType::TieBreaker | FieldType::TieBreaker128 => {
-                    Err(ValueParsingError::TypeError {
-                        expected: "a generated tie-breaker field",
-                        json: JsonValue::Number(field_val_num),
-                    })
-                }
+                FieldType::TieBreaker
+                | FieldType::TieBreaker128
+                | FieldType::TieBreaker128Indexed => Err(ValueParsingError::TypeError {
+                    expected: "a generated tie-breaker field",
+                    json: JsonValue::Number(field_val_num),
+                }),
                 FieldType::Custom(_) => {
                     Err(custom_not_json_error(JsonValue::Number(field_val_num)))
                 }

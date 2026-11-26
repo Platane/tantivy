@@ -51,6 +51,11 @@ impl FieldEntry {
         Self::new(field_name, FieldType::TieBreaker128)
     }
 
+    /// Creates an indexed + fast generated 128-bit tie-breaker field entry.
+    pub fn new_tie_breaker_u128_indexed(field_name: String) -> FieldEntry {
+        Self::new(field_name, FieldType::TieBreaker128Indexed)
+    }
+
     /// Creates a new i64 field entry.
     pub fn new_i64(field_name: String, int_options: NumericOptions) -> FieldEntry {
         Self::new(field_name, FieldType::I64(int_options))
@@ -145,7 +150,10 @@ impl FieldEntry {
             FieldType::Bytes(ref options) => options.is_stored(),
             FieldType::JsonObject(ref options) => options.is_stored(),
             FieldType::IpAddr(ref options) => options.is_stored(),
-            FieldType::TieBreaker | FieldType::TieBreaker128 | FieldType::Custom(_) => false,
+            FieldType::TieBreaker
+            | FieldType::TieBreaker128
+            | FieldType::TieBreaker128Indexed
+            | FieldType::Custom(_) => false,
         }
     }
 }

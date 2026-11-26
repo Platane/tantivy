@@ -74,7 +74,10 @@ impl FastFieldsWriter {
                 columnar_writer.record_tie_breaker_column(field_entry.name());
                 continue;
             }
-            if matches!(field_entry.field_type(), FieldType::TieBreaker128) {
+            if matches!(
+                field_entry.field_type(),
+                FieldType::TieBreaker128 | FieldType::TieBreaker128Indexed
+            ) {
                 columnar_writer.record_tie_breaker_u128_column(field_entry.name());
                 continue;
             }
@@ -116,6 +119,12 @@ impl FastFieldsWriter {
             expand_dots,
             json_path_buffer: JsonPathWriter::default(),
         })
+    }
+
+    /// Sets an explicit starting value for a generated 128-bit tie-breaker column.
+    pub(crate) fn set_tie_breaker_u128_start(&mut self, field_name: &str, start: u128) {
+        self.columnar_writer
+            .set_tie_breaker_u128_start(field_name, start);
     }
 
     /// The memory used (inclusive childs)

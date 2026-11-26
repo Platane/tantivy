@@ -143,6 +143,7 @@ pub struct InvertedIndexPluginWriter {
     ctx: IndexingContext,
     postings_serializer: InvertedIndexSerializer,
     fieldnorm_serializer: FieldNormsSerializer,
+    generated_tie_breaker_u128_starts: Vec<(Field, u128)>,
     max_doc: DocId,
 }
 
@@ -188,9 +189,14 @@ impl InvertedIndexPluginWriter {
             ctx: IndexingContext::new(table_size),
             postings_serializer: InvertedIndexSerializer::open(segment)?,
             fieldnorm_serializer: FieldNormsSerializer::from_write(fieldnorm_write)?,
+            generated_tie_breaker_u128_starts: Vec::new(),
             schema,
             max_doc: 0,
         })
+    }
+
+    pub(crate) fn set_tie_breaker_u128_start(&mut self, field: Field, start: u128) {
+        self.generated_tie_breaker_u128_starts.push((field, start));
     }
 
     /// Generic, zero-copy document ingestion. The `SegmentWriter` calls this directly on the
@@ -391,6 +397,9 @@ impl InvertedIndexPluginWriter {
                         self.fieldnorms_writer.record(doc_id, field, num_vals);
                     }
                 }
+                FieldType::TieBreaker128Indexed => {
+                    // Generated post-clustering during serialization using `generated_tie_breaker_u128_starts`.
+                }
                 // These fields are not indexed; the `is_indexed()` guard above skips them.
                 FieldType::TieBreaker | FieldType::TieBreaker128 | FieldType::Custom(_) => {
                     unreachable!("the inverted index does not support this field type")
@@ -422,6 +431,8 @@ impl PluginWriter for InvertedIndexPluginWriter {
             &self.per_field_postings_writers,
             fieldnorm_readers,
             doc_id_map,
+            &self.generated_tie_breaker_u128_starts,
+            self.max_doc,
             &mut self.postings_serializer,
         )?;
         self.postings_serializer.close()?;
