@@ -40,7 +40,8 @@ impl BinarySerializable for U128Header {
     }
 }
 
-/// Serializes u128 values with the compact space codec.
+/// Serializes u128 values with the compact space codec, choosing linear/blockwise-linear
+/// encoding over flat bitpacking whenever it produces a smaller payload.
 pub fn serialize_column_values_u128<T: MonotonicallyMappableToU128>(
     iterable: &dyn Iterable<T>,
     output: &mut impl io::Write,
@@ -50,18 +51,19 @@ pub fn serialize_column_values_u128<T: MonotonicallyMappableToU128>(
             .boxed_iter()
             .map(MonotonicallyMappableToU128::to_u128),
     );
-    let header = U128Header {
-        num_vals: compressor.num_vals(),
-        codec_type: U128FastFieldCodecType::CompactSpace,
-    };
-    header.serialize(output)?;
-    compressor.compress_into(
-        iterable
-            .boxed_iter()
-            .map(MonotonicallyMappableToU128::to_u128),
-        output,
-    )?;
-    Ok(())
+    compressor.serialize_best_into(iterable, output)
+}
+
+/// Serializes a contiguous u128 range `start..start + num_vals` without sorting.
+pub(crate) fn serialize_contiguous_column_values_u128(
+    start: u128,
+    num_vals: u32,
+    output: &mut impl io::Write,
+) -> io::Result<()> {
+    let compressor = CompactSpaceCompressor::from_contiguous_range(start, num_vals);
+    let end = start + u128::from(num_vals);
+    let range = start..end;
+    compressor.serialize_best_into(&range, output)
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Copy)]
@@ -69,8 +71,11 @@ pub fn serialize_column_values_u128<T: MonotonicallyMappableToU128>(
 /// Available codecs to use to encode the u128 (via [`MonotonicallyMappableToU128`]) converted data.
 pub(crate) enum U128FastFieldCodecType {
     /// This codec takes a large number space (u128) and reduces it to a compact number space, by
-    /// removing the holes.
+    /// removing the holes, bitpacking the resulting compact u32 values.
     CompactSpace = 1,
+    /// Maps u128 values into a compact u32 space and encodes them using the u64 codec stack
+    /// (Bitpacked, Linear, or BlockwiseLinear).
+    CompactSpaceU64 = 2,
 }
 
 impl BinarySerializable for U128FastFieldCodecType {
@@ -94,6 +99,7 @@ impl U128FastFieldCodecType {
     pub(crate) fn from_code(code: u8) -> Option<Self> {
         match code {
             1 => Some(Self::CompactSpace),
+            2 => Some(Self::CompactSpaceU64),
             _ => None,
         }
     }
@@ -104,8 +110,10 @@ pub fn open_u128_mapped<T: MonotonicallyMappableToU128 + Debug>(
     mut bytes: OwnedBytes,
 ) -> io::Result<Arc<dyn ColumnValues<T>>> {
     let header = U128Header::deserialize(&mut bytes)?;
-    assert_eq!(header.codec_type, U128FastFieldCodecType::CompactSpace);
-    let reader = CompactSpaceDecompressor::open(bytes)?;
+    let reader = match header.codec_type {
+        U128FastFieldCodecType::CompactSpace => CompactSpaceDecompressor::open(bytes)?,
+        U128FastFieldCodecType::CompactSpaceU64 => CompactSpaceDecompressor::open_u64(bytes)?,
+    };
     let inverted: StrictlyMonotonicMappingInverter<StrictlyMonotonicMappingToInternal<T>> =
         StrictlyMonotonicMappingToInternal::<T>::new().into();
     Ok(monotonic_map_column(reader, inverted))
@@ -122,8 +130,10 @@ pub fn open_u128_mapped<T: MonotonicallyMappableToU128 + Debug>(
 /// also handle the new codecs.
 pub fn open_u128_as_compact_u64(mut bytes: OwnedBytes) -> io::Result<Arc<dyn ColumnValues<u64>>> {
     let header = U128Header::deserialize(&mut bytes)?;
-    assert_eq!(header.codec_type, U128FastFieldCodecType::CompactSpace);
-    let reader = CompactSpaceU64Accessor::open(bytes)?;
+    let reader = match header.codec_type {
+        U128FastFieldCodecType::CompactSpace => CompactSpaceU64Accessor::open(bytes)?,
+        U128FastFieldCodecType::CompactSpaceU64 => CompactSpaceU64Accessor::open_u64(bytes)?,
+    };
     Ok(Arc::new(reader))
 }
 

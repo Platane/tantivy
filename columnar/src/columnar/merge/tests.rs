@@ -116,6 +116,56 @@ fn test_merge_generated_tie_breaker_columns_stays_small() {
 }
 
 #[test]
+fn test_merge_generated_tie_breaker_u128_columns_stays_small() {
+    fn make_tie_breaker_u128_columnar(num_docs: u32) -> ColumnarReader {
+        let mut writer = ColumnarWriter::default();
+        writer.record_tie_breaker_u128_column("event_id");
+        let mut buffer = Vec::new();
+        writer.serialize(num_docs, None, &mut buffer).unwrap();
+        assert!(
+            buffer.len() <= 256,
+            "input u128 columnar is {} bytes",
+            buffer.len()
+        );
+        ColumnarReader::open(buffer).unwrap()
+    }
+
+    let columnars: Vec<ColumnarReader> = (0..4)
+        .map(|_| make_tie_breaker_u128_columnar(250_000))
+        .collect();
+    let columnar_refs: Vec<&ColumnarReader> = columnars.iter().collect();
+    let mut buffer = Vec::new();
+    merge_columnar(
+        &columnar_refs,
+        &[("event_id".to_string(), ColumnType::IpAddr)],
+        StackMergeOrder::stack(&columnar_refs).into(),
+        &mut buffer,
+    )
+    .unwrap();
+
+    assert!(
+        buffer.len() <= 50_000,
+        "merged u128 columnar is {} bytes ({:.4} B/doc)",
+        buffer.len(),
+        buffer.len() as f64 / 1_000_000.0
+    );
+    let merged = ColumnarReader::open(buffer).unwrap();
+    let DynamicColumn::IpAddr(column) = merged.read_columns("event_id").unwrap()[0].open().unwrap()
+    else {
+        panic!("expected an ip_addr u128 tie-breaker column");
+    };
+    assert_eq!(merged.num_docs(), 1_000_000);
+    assert_eq!(column.get_cardinality(), Cardinality::Full);
+    for split_start in (0..1_000_000).step_by(250_000) {
+        for doc in split_start + 1..split_start + 250_000 {
+            let prev = u128::from(column.first(doc - 1).unwrap());
+            let cur = u128::from(column.first(doc).unwrap());
+            assert_eq!(cur, prev + 1);
+        }
+    }
+}
+
+#[test]
 fn test_group_columns_required_column_with_no_existing_columns() {
     let columnar1 = make_columnar("numbers", &[2u64]);
     let columnar2 = make_columnar("numbers", &[2u64]);

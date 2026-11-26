@@ -181,6 +181,51 @@ mod tests {
     }
 
     #[test]
+    fn test_generated_tie_breaker_u128_fast_field() {
+        let mut schema_builder = Schema::builder();
+        let event_id = schema_builder.add_tie_breaker_u128_field("event_id");
+        let schema = schema_builder.build();
+        let entry = schema.get_field_entry(event_id);
+        assert!(matches!(entry.field_type(), FieldType::TieBreaker128));
+        assert!(entry.is_fast());
+        assert!(!entry.is_indexed());
+        assert!(!entry.is_stored());
+        let schema_json = serde_json::to_string(&schema).unwrap();
+        assert!(schema_json.contains(r#""type":"tie_breaker128""#));
+        assert_eq!(
+            serde_json::from_str::<Schema>(&schema_json).unwrap(),
+            schema
+        );
+
+        let mut writer = FastFieldsWriter::from_schema(&schema).unwrap();
+        for _ in 0..2_048 {
+            writer.add_document(&TantivyDocument::default()).unwrap();
+        }
+        let mut bytes = Vec::new();
+        writer.serialize(&mut bytes, None).unwrap();
+        // 2,048 contiguous u128 IDs compress via Linear codec to a few dozen bytes.
+        assert!(
+            bytes.len() <= 256,
+            "expected compact linear u128 fast field, got {} bytes",
+            bytes.len()
+        );
+
+        let readers = FastFieldReaders::open(bytes.into(), schema).unwrap();
+        let col = readers.ip_addr("event_id").unwrap();
+        for doc in 1..2_048u32 {
+            let prev = u128::from(col.first(doc - 1).unwrap());
+            let cur = u128::from(col.first(doc).unwrap());
+            assert_eq!(cur, prev + 1);
+        }
+        // Verify exact point range lookup works on the CompactSpaceU64 column.
+        let target = col.first(1_234).unwrap();
+        let mut matched = Vec::new();
+        col.values
+            .get_row_ids_for_value_range(target..=target, 0..2_048, &mut matched);
+        assert_eq!(matched, vec![1_234]);
+    }
+
+    #[test]
     fn test_intfastfield_large() {
         let path = Path::new("test");
         let directory: RamDirectory = RamDirectory::create();

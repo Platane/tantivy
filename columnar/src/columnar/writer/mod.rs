@@ -56,6 +56,7 @@ pub struct ColumnarWriter {
     bytes_field_hash_map: ArenaHashMap,
     str_field_hash_map: ArenaHashMap,
     generated_tie_breaker_columns: HashSet<Vec<u8>>,
+    generated_tie_breaker_u128_columns: HashSet<Vec<u8>>,
     arena: MemoryArena,
     // Dictionaries used to store dictionary-encoded values.
     dictionaries: Vec<DictionaryBuilder>,
@@ -216,6 +217,13 @@ impl ColumnarWriter {
     pub fn record_tie_breaker_column(&mut self, column_name: &str) {
         self.record_column_type(column_name, ColumnType::I64, false);
         self.generated_tie_breaker_columns
+            .insert(column_name.as_bytes().to_vec());
+    }
+
+    /// Registers a full `IpAddr` (`u128`) column whose values are generated when this writer is serialized.
+    pub fn record_tie_breaker_u128_column(&mut self, column_name: &str) {
+        self.record_column_type(column_name, ColumnType::IpAddr, false);
+        self.generated_tie_breaker_u128_columns
             .insert(column_name.as_bytes().to_vec());
     }
 
@@ -390,21 +398,31 @@ impl ColumnarWriter {
                     column_serializer.finalize()?;
                 }
                 ColumnType::IpAddr => {
-                    let column_writer: ColumnWriter = self.ip_addr_field_hash_map.read(addr);
-                    let cardinality = column_writer.get_cardinality(num_docs);
                     let mut column_serializer =
                         serializer.start_serialize_column(column_name, ColumnType::IpAddr);
-                    serialize_ip_addr_column(
-                        cardinality,
-                        num_docs,
-                        column_writer.operation_iterator(
-                            arena,
-                            old_to_new_row_ids,
-                            &mut symbol_byte_buffer,
-                        ),
-                        buffers,
-                        &mut column_serializer,
-                    )?;
+                    if self
+                        .generated_tie_breaker_u128_columns
+                        .contains(column_name)
+                    {
+                        crate::column::serialize_generated_tie_breaker_u128_column(
+                            num_docs,
+                            &mut column_serializer,
+                        )?;
+                    } else {
+                        let column_writer: ColumnWriter = self.ip_addr_field_hash_map.read(addr);
+                        let cardinality = column_writer.get_cardinality(num_docs);
+                        serialize_ip_addr_column(
+                            cardinality,
+                            num_docs,
+                            column_writer.operation_iterator(
+                                arena,
+                                old_to_new_row_ids,
+                                &mut symbol_byte_buffer,
+                            ),
+                            buffers,
+                            &mut column_serializer,
+                        )?;
+                    }
                     column_serializer.finalize()?;
                 }
                 ColumnType::Bytes | ColumnType::Str => {
@@ -825,7 +843,9 @@ fn sort_values_within_row_in_place(
 fn coerce_numerical_symbol<T>(
     operation_iterator: impl Iterator<Item = ColumnOperation<NumericalValue>>,
 ) -> impl Iterator<Item = ColumnOperation<u64>>
-where T: Coerce + MonotonicallyMappableToU64 {
+where
+    T: Coerce + MonotonicallyMappableToU64,
+{
     operation_iterator.map(|symbol| match symbol {
         ColumnOperation::NewDoc(doc) => ColumnOperation::NewDoc(doc),
         ColumnOperation::Value(numerical_value) => {

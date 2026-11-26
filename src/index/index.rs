@@ -320,7 +320,10 @@ impl IndexBuilder {
                     ))
                 })?;
                 let entry = schema.get_field_entry(schema_field);
-                if matches!(entry.field_type(), FieldType::TieBreaker) {
+                if matches!(
+                    entry.field_type(),
+                    FieldType::TieBreaker | FieldType::TieBreaker128
+                ) {
                     return Err(TantivyError::InvalidArgument(format!(
                         "Field {} is a tie-breaker field and cannot be used to sort an index",
                         sort_by_field.field

@@ -524,7 +524,7 @@ impl QueryParser {
                     .map_err(QueryParserError::ExpectedBase64)?;
                 Ok(Term::from_field_bytes(field, &bytes))
             }
-            FieldType::IpAddr(_) => {
+            FieldType::IpAddr(_) | FieldType::TieBreaker128 => {
                 let ip_v6 = IpAddr::from_str(phrase)?.into_ipv6_addr();
                 Ok(Term::from_field_ip_addr(field, ip_v6))
             }
@@ -637,7 +637,7 @@ impl QueryParser {
             }
             // These fields are not indexed, so the `is_indexed()` guard above returns
             // `FieldNotIndexed` before this match.
-            FieldType::TieBreaker | FieldType::Custom(_) => {
+            FieldType::TieBreaker | FieldType::TieBreaker128 | FieldType::Custom(_) => {
                 unreachable!("the query parser does not support this field type")
             }
         }

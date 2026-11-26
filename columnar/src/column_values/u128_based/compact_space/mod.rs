@@ -13,8 +13,10 @@
 use std::{
     cmp::Ordering,
     collections::BTreeSet,
+    fmt,
     io::{self, Write},
     ops::{Range, RangeInclusive},
+    sync::Arc,
 };
 
 mod blank_range;
@@ -25,7 +27,11 @@ use common::{BinarySerializable, CountingWriter, OwnedBytes, VInt, VIntU128};
 use tantivy_bitpacker::{BitPacker, BitUnpacker};
 
 use crate::RowId;
-use crate::column_values::ColumnValues;
+use crate::column_values::u64_based::{
+    CodecType, ColumnCodecEstimator, StatsCollector, load_u64_based_column_values,
+};
+use crate::column_values::{ColumnValues, MonotonicallyMappableToU128};
+use crate::iterable::Iterable;
 
 /// The cost per blank is quite hard actually, since blanks are delta encoded, the actual cost of
 /// blanks depends on the number of blanks.
@@ -171,6 +177,7 @@ pub struct IPCodecParams {
 }
 
 impl CompactSpaceCompressor {
+    #[allow(dead_code)]
     pub fn num_vals(&self) -> RowId {
         self.params.num_vals
     }
@@ -216,6 +223,32 @@ impl CompactSpaceCompressor {
         }
     }
 
+    /// Builds a compressor for a single contiguous range `start..start + num_vals` without sorting.
+    pub fn from_contiguous_range(start: u128, num_vals: u32) -> Self {
+        if num_vals == 0 {
+            return Self::train_from(std::iter::empty());
+        }
+        let end = start + u128::from(num_vals - 1);
+        let compact_space = CompactSpace {
+            ranges_mapping: vec![RangeMapping {
+                value_range: start..=end,
+                compact_start: 1,
+            }],
+        };
+        let amplitude_compact_space = compact_space.amplitude_compact_space();
+        let num_bits = tantivy_bitpacker::compute_num_bits(amplitude_compact_space as u64);
+        CompactSpaceCompressor {
+            params: IPCodecParams {
+                compact_space,
+                bit_unpacker: BitUnpacker::new(num_bits),
+                min_value: start,
+                max_value: end,
+                num_vals,
+                num_bits,
+            },
+        }
+    }
+
     fn write_footer(self, writer: &mut impl Write) -> io::Result<()> {
         let writer = &mut CountingWriter::wrap(writer);
         self.params.serialize(writer)?;
@@ -249,11 +282,105 @@ impl CompactSpaceCompressor {
         self.write_footer(write)?;
         Ok(())
     }
+
+    /// Compresses u128 values using the best of legacy flat-bitpacked (`CompactSpace = 1`)
+    /// and linear/blockwise-linear u64 codecs (`CompactSpaceU64 = 2`), writing both the
+    /// `U128Header` and payload.
+    pub(crate) fn serialize_best_into<T: MonotonicallyMappableToU128>(
+        self,
+        vals: &dyn Iterable<T>,
+        write: &mut impl Write,
+    ) -> io::Result<()> {
+        let mut stats_collector = StatsCollector::default();
+        let linear_codecs = [CodecType::Linear, CodecType::BlockwiseLinear];
+        let mut estimators: Vec<(CodecType, Box<dyn ColumnCodecEstimator>)> = linear_codecs
+            .iter()
+            .map(|&codec_type| (codec_type, codec_type.estimator()))
+            .collect();
+        for val in vals.boxed_iter() {
+            let compact = self
+                .params
+                .compact_space
+                .u128_to_compact(val.to_u128())
+                .map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Could not convert value to compact_space. This is a bug.",
+                    )
+                })? as u64;
+            stats_collector.collect(compact);
+            for (_, estimator) in &mut estimators {
+                estimator.collect(compact);
+            }
+        }
+        for (_, estimator) in &mut estimators {
+            estimator.finalize();
+        }
+        let stats = stats_collector.stats();
+        let bitpacked_bytes =
+            (u64::from(self.params.num_vals) * u64::from(self.params.num_bits)).div_ceil(8);
+        let best_linear = estimators
+            .into_iter()
+            .filter_map(|(codec_type, estimator)| {
+                let estimated_bytes = estimator.estimate(&stats)?;
+                Some((estimated_bytes + 1, codec_type, estimator))
+            })
+            .min_by_key(|(estimated_bytes, _, _)| *estimated_bytes);
+
+        if let Some((linear_bytes, codec_type, estimator)) = best_linear {
+            if linear_bytes < bitpacked_bytes {
+                let header = crate::column_values::u128_based::U128Header {
+                    num_vals: self.params.num_vals,
+                    codec_type:
+                        crate::column_values::u128_based::U128FastFieldCodecType::CompactSpaceU64,
+                };
+                header.serialize(write)?;
+                (codec_type as u8).serialize(write)?;
+                let compact_space = &self.params.compact_space;
+                let mut compact_iter = vals.boxed_iter().map(|val| {
+                    compact_space
+                        .u128_to_compact(val.to_u128())
+                        .expect("Could not convert value to compact_space. This is a bug.")
+                        as u64
+                });
+                estimator.serialize(&stats, &mut compact_iter, write)?;
+                self.write_footer(write)?;
+                return Ok(());
+            }
+        }
+
+        let header = crate::column_values::u128_based::U128Header {
+            num_vals: self.params.num_vals,
+            codec_type: crate::column_values::u128_based::U128FastFieldCodecType::CompactSpace,
+        };
+        header.serialize(write)?;
+        self.compress_into(
+            vals.boxed_iter().map(MonotonicallyMappableToU128::to_u128),
+            write,
+        )
+    }
+}
+
+#[derive(Clone)]
+enum CompactValues {
+    Bitpacked(OwnedBytes),
+    U64(Arc<dyn ColumnValues<u64>>),
+}
+
+impl fmt::Debug for CompactValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CompactValues::Bitpacked(data) => {
+                f.debug_tuple("Bitpacked").field(&data.len()).finish()
+            }
+            CompactValues::U64(col) => f.debug_tuple("U64").field(&col.num_vals()).finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct CompactSpaceDecompressor {
-    data: OwnedBytes,
+    compact_values: CompactValues,
     params: IPCodecParams,
 }
 
@@ -316,6 +443,11 @@ pub struct CompactSpaceU64Accessor(CompactSpaceDecompressor);
 impl CompactSpaceU64Accessor {
     pub(crate) fn open(data: OwnedBytes) -> io::Result<CompactSpaceU64Accessor> {
         let decompressor = CompactSpaceU64Accessor(CompactSpaceDecompressor::open(data)?);
+        Ok(decompressor)
+    }
+
+    pub(crate) fn open_u64(data: OwnedBytes) -> io::Result<CompactSpaceU64Accessor> {
+        let decompressor = CompactSpaceU64Accessor(CompactSpaceDecompressor::open_u64(data)?);
         Ok(decompressor)
     }
     /// Convert a compact space value to u128
@@ -443,9 +575,24 @@ impl CompactSpaceDecompressor {
 
         let data_footer = &data_slice[data_slice.len() - footer_len as usize..];
         let params = IPCodecParams::deserialize(&mut &data_footer[..])?;
-        let decompressor = CompactSpaceDecompressor { data, params };
+        let decompressor = CompactSpaceDecompressor {
+            compact_values: CompactValues::Bitpacked(data),
+            params,
+        };
 
         Ok(decompressor)
+    }
+
+    pub fn open_u64(data: OwnedBytes) -> io::Result<CompactSpaceDecompressor> {
+        let (data_slice, footer_len_bytes) = data.rsplit(4);
+        let footer_len = u32::deserialize(&mut &footer_len_bytes[..])?;
+        let (body, data_footer) = data_slice.rsplit(footer_len as usize);
+        let params = IPCodecParams::deserialize(&mut &data_footer.as_slice()[..])?;
+        let u64_values = load_u64_based_column_values::<u64>(body)?;
+        Ok(CompactSpaceDecompressor {
+            compact_values: CompactValues::U64(u64_values),
+            params,
+        })
     }
 
     /// Converting to compact space for the decompressor is more complex, since we may get values
@@ -479,9 +626,14 @@ impl CompactSpaceDecompressor {
     }
 
     #[inline]
-    fn iter_compact(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.params.num_vals)
-            .map(move |idx| self.params.bit_unpacker.get(idx, &self.data) as u32)
+    fn iter_compact(&self) -> Box<dyn Iterator<Item = u32> + '_> {
+        match &self.compact_values {
+            CompactValues::Bitpacked(data) => Box::new(
+                (0..self.params.num_vals)
+                    .map(move |idx| self.params.bit_unpacker.get(idx, data) as u32),
+            ),
+            CompactValues::U64(col) => Box::new(col.iter().map(|val| val as u32)),
+        }
     }
 
     #[inline]
@@ -494,7 +646,10 @@ impl CompactSpaceDecompressor {
 
     #[inline]
     pub fn get_compact(&self, idx: u32) -> u32 {
-        self.params.bit_unpacker.get(idx, &self.data) as u32
+        match &self.compact_values {
+            CompactValues::Bitpacked(data) => self.params.bit_unpacker.get(idx, data) as u32,
+            CompactValues::U64(col) => col.get_val(idx) as u32,
+        }
     }
 
     #[inline]
@@ -517,12 +672,20 @@ impl CompactSpaceDecompressor {
         position_range: Range<u32>,
         positions: &mut Vec<u32>,
     ) {
-        self.params.bit_unpacker.get_ids_for_value_range(
-            *value_range.start() as u64..=*value_range.end() as u64,
-            position_range,
-            &self.data,
-            positions,
-        );
+        let u64_range = *value_range.start() as u64..=*value_range.end() as u64;
+        match &self.compact_values {
+            CompactValues::Bitpacked(data) => {
+                self.params.bit_unpacker.get_ids_for_value_range(
+                    u64_range,
+                    position_range,
+                    data,
+                    positions,
+                );
+            }
+            CompactValues::U64(col) => {
+                col.get_row_ids_for_value_range(u64_range, position_range, positions);
+            }
+        }
     }
 }
 
@@ -578,9 +741,20 @@ mod tests {
         assert_eq!(amplitude, 2);
     }
 
-    fn test_all(mut data: OwnedBytes, expected: &[u128]) {
-        let _header = U128Header::deserialize(&mut data);
-        let decompressor = CompactSpaceDecompressor::open(data).unwrap();
+    fn open_test_decompressor(mut data: OwnedBytes) -> CompactSpaceDecompressor {
+        let header = U128Header::deserialize(&mut data).unwrap();
+        match header.codec_type {
+            crate::column_values::u128_based::U128FastFieldCodecType::CompactSpace => {
+                CompactSpaceDecompressor::open(data).unwrap()
+            }
+            crate::column_values::u128_based::U128FastFieldCodecType::CompactSpaceU64 => {
+                CompactSpaceDecompressor::open_u64(data).unwrap()
+            }
+        }
+    }
+
+    fn test_all(data: OwnedBytes, expected: &[u128]) {
+        let decompressor = open_test_decompressor(data);
         for (idx, expected_val) in expected.iter().cloned().enumerate() {
             let val = decompressor.get(idx as u32);
             assert_eq!(val, expected_val);
@@ -628,10 +802,9 @@ mod tests {
             4_000_211_222u128,
             333u128,
         ];
-        let mut data = test_aux_vals(vals);
+        let data = test_aux_vals(vals);
 
-        let _header = U128Header::deserialize(&mut data);
-        let decomp = CompactSpaceDecompressor::open(data).unwrap();
+        let decomp = open_test_decompressor(data);
         let complete_range = 0..vals.len() as u32;
         for (pos, val) in vals.iter().enumerate() {
             let val = *val;
@@ -741,7 +914,7 @@ mod tests {
     fn test_empty() {
         let vals = &[];
         let data = test_aux_vals(vals);
-        let _decomp = CompactSpaceDecompressor::open(data).unwrap();
+        let _decomp = open_test_decompressor(data);
     }
 
     #[test]
@@ -755,9 +928,8 @@ mod tests {
             4_000_211_222u128,
             333u128,
         ];
-        let mut data = test_aux_vals(vals);
-        let _header = U128Header::deserialize(&mut data);
-        let decomp = CompactSpaceDecompressor::open(data).unwrap();
+        let data = test_aux_vals(vals);
+        let decomp = open_test_decompressor(data);
         let complete_range = 0..vals.len() as u32;
         assert!(
             &get_positions_for_value_range_helper(&decomp, 0..=5, complete_range.clone())
@@ -859,10 +1031,9 @@ mod tests {
     #[test]
     fn test_u128_to_next_compact() {
         let vals = &[100u128, 200u128, 1_000_000_000u128, 1_000_000_100u128];
-        let mut data = test_aux_vals(vals);
+        let data = test_aux_vals(vals);
 
-        let _header = U128Header::deserialize(&mut data);
-        let decomp = CompactSpaceDecompressor::open(data).unwrap();
+        let decomp = open_test_decompressor(data);
 
         // Test value that's already in a range
         let compact_100 = decomp.u128_to_compact(100).unwrap();
