@@ -306,7 +306,14 @@ impl FieldType {
 
     /// returns true if this is an ip address field
     pub fn is_ip_addr(&self) -> bool {
-        matches!(self, FieldType::IpAddr(_))
+        matches!(
+            self,
+            FieldType::IpAddr(_)
+                | FieldType::SequentialId(SequentialIdOptions {
+                    size: SequentialIdSize::Bits128,
+                    ..
+                })
+        )
     }
 
     /// returns true if this is an str field
