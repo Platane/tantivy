@@ -461,6 +461,16 @@ impl QueryParser {
                 let val: i64 = i64::from_str(phrase)?;
                 Ok(Term::from_field_i64(field, val))
             }
+            FieldType::SequentialId(opts) => match opts.size {
+                crate::schema::SequentialIdSize::Bits32 => {
+                    let val: i64 = i64::from_str(phrase)?;
+                    Ok(Term::from_field_i64(field, val))
+                }
+                crate::schema::SequentialIdSize::Bits128 => {
+                    let ip_v6 = IpAddr::from_str(phrase)?.into_ipv6_addr();
+                    Ok(Term::from_field_ip_addr(field, ip_v6))
+                }
+            },
             FieldType::F64(_) => {
                 let val: f64 = f64::from_str(phrase)?;
                 Ok(Term::from_field_f64(field, val))
@@ -635,6 +645,18 @@ impl QueryParser {
                 let term = Term::from_field_ip_addr(field, ip_v6);
                 Ok(vec![LogicalLiteral::Term(term)])
             }
+            FieldType::SequentialId(opts) => match opts.size {
+                crate::schema::SequentialIdSize::Bits32 => {
+                    let val: i64 = i64::from_str(phrase)?;
+                    Ok(vec![LogicalLiteral::Term(Term::from_field_i64(field, val))])
+                }
+                crate::schema::SequentialIdSize::Bits128 => {
+                    let ip_v6 = IpAddr::from_str(phrase)?.into_ipv6_addr();
+                    Ok(vec![LogicalLiteral::Term(Term::from_field_ip_addr(
+                        field, ip_v6,
+                    ))])
+                }
+            },
             // These fields are not indexed, so the `is_indexed()` guard above returns
             // `FieldNotIndexed` before this match.
             FieldType::TieBreaker | FieldType::Custom(_) => {

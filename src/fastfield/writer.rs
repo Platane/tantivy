@@ -102,6 +102,17 @@ impl FastFieldsWriter {
                 columnar_writer.record_tie_breaker_column(field_entry.name());
                 continue;
             }
+            if let FieldType::SequentialId(opts) = field_entry.field_type() {
+                match opts.size {
+                    crate::schema::SequentialIdSize::Bits32 => {
+                        columnar_writer.record_tie_breaker_column(field_entry.name());
+                    }
+                    crate::schema::SequentialIdSize::Bits128 => {
+                        columnar_writer.record_tie_breaker_u128_column(field_entry.name());
+                    }
+                }
+                continue;
+            }
             fast_field_names[field_id.field_id() as usize] = Some(field_entry.name().to_string());
             let value_type = field_entry.field_type().value_type();
             if let FieldType::Date(date_options) = field_entry.field_type() {
@@ -146,6 +157,18 @@ impl FastFieldsWriter {
             expand_dots,
             json_path_buffer: JsonPathWriter::default(),
         })
+    }
+
+    /// Sets an explicit starting value for a generated 32-bit sequential ID column.
+    pub(crate) fn set_sequential_id_32_start(&mut self, field_name: &str, start: i64) {
+        self.columnar_writer
+            .set_tie_breaker_column_start(field_name, start);
+    }
+
+    /// Sets an explicit starting value for a generated 128-bit sequential ID column.
+    pub(crate) fn set_sequential_id_128_start(&mut self, field_name: &str, start: u128) {
+        self.columnar_writer
+            .set_tie_breaker_u128_start(field_name, start);
     }
 
     /// The memory used (inclusive childs)

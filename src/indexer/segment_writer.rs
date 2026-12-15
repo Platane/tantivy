@@ -146,8 +146,37 @@ impl SegmentWriter {
     fn finalize_inner(self, mapping: Option<&DocIdMapping>) -> crate::Result<Vec<u64>> {
         // Serialize in write order: inverted index, fast fields, store, then custom plugins.
         let segment = &self.segment;
-        Box::new(self.inverted_index).serialize(segment, mapping)?;
-        Box::new(self.fast_fields).serialize(segment, mapping)?;
+        let max_doc = self.max_doc;
+        let mut inverted_index = self.inverted_index;
+        let mut fast_fields = self.fast_fields;
+        for (field, entry) in self.schema.fields() {
+            if let crate::schema::FieldType::SequentialId(opts) = entry.field_type() {
+                if opts.indexed {
+                    match opts.size {
+                        crate::schema::SequentialIdSize::Bits32 => {
+                            let start = columnar::random_sequential_id_32_start(max_doc);
+                            inverted_index.set_sequential_id_32_start(field, start);
+                            if opts.fast {
+                                fast_fields
+                                    .writer_mut()
+                                    .set_sequential_id_32_start(entry.name(), start);
+                            }
+                        }
+                        crate::schema::SequentialIdSize::Bits128 => {
+                            let start = columnar::random_sequential_id_128_start(max_doc);
+                            inverted_index.set_sequential_id_128_start(field, start);
+                            if opts.fast {
+                                fast_fields
+                                    .writer_mut()
+                                    .set_sequential_id_128_start(entry.name(), start);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Box::new(inverted_index).serialize(segment, mapping)?;
+        Box::new(fast_fields).serialize(segment, mapping)?;
         Box::new(self.store_writer).serialize(segment, mapping)?;
         for writer in self.custom_plugins {
             writer.serialize(segment, mapping)?;

@@ -32,7 +32,7 @@ pub use u64_based::{
 };
 pub use u128_based::{
     CompactHit, CompactSpaceU64Accessor, open_u128_as_compact_u64, open_u128_mapped,
-    serialize_column_values_u128,
+    serialize_column_values_u128, serialize_contiguous_column_values_u128,
 };
 pub use vec_column::VecColumn;
 

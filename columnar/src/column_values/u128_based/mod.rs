@@ -40,6 +40,23 @@ impl BinarySerializable for U128Header {
     }
 }
 
+/// Serializes a contiguous `start..start + num_vals` u128 sequence with the standard
+/// `CompactSpace` codec (`codec_type = 1`) without building a `BTreeSet`.
+pub fn serialize_contiguous_column_values_u128(
+    start: u128,
+    num_vals: u32,
+    output: &mut impl io::Write,
+) -> io::Result<()> {
+    let compressor = CompactSpaceCompressor::from_contiguous_range(start, num_vals);
+    let header = U128Header {
+        num_vals: compressor.num_vals(),
+        codec_type: U128FastFieldCodecType::CompactSpace,
+    };
+    header.serialize(output)?;
+    compressor.compress_into((0..num_vals).map(|i| start + u128::from(i)), output)?;
+    Ok(())
+}
+
 /// Serializes u128 values with the compact space codec.
 pub fn serialize_column_values_u128<T: MonotonicallyMappableToU128>(
     iterable: &dyn Iterable<T>,

@@ -46,6 +46,11 @@ impl FieldEntry {
         Self::new(field_name, FieldType::TieBreaker)
     }
 
+    /// Creates a new generated sequential ID field entry.
+    pub fn new_sequential_id(field_name: String, options: super::SequentialIdOptions) -> FieldEntry {
+        Self::new(field_name, FieldType::SequentialId(options))
+    }
+
     /// Creates a new i64 field entry.
     pub fn new_i64(field_name: String, int_options: NumericOptions) -> FieldEntry {
         Self::new(field_name, FieldType::I64(int_options))
@@ -140,7 +145,7 @@ impl FieldEntry {
             FieldType::Bytes(ref options) => options.is_stored(),
             FieldType::JsonObject(ref options) => options.is_stored(),
             FieldType::IpAddr(ref options) => options.is_stored(),
-            FieldType::TieBreaker | FieldType::Custom(_) => false,
+            FieldType::TieBreaker | FieldType::SequentialId(_) | FieldType::Custom(_) => false,
         }
     }
 }

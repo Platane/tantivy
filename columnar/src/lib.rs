@@ -35,7 +35,9 @@ mod term_cache;
 pub(crate) mod utils;
 mod value;
 
-pub use column::{BytesColumn, Column, StrColumn};
+pub use column::{
+    BytesColumn, Column, StrColumn, random_sequential_id_32_start, random_sequential_id_128_start,
+};
 #[cfg(feature = "plain_codec")]
 #[doc(hidden)]
 pub use column::{PlainBlock, encode_plain_block};

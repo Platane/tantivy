@@ -72,6 +72,20 @@ impl SchemaBuilder {
         self.add_field(FieldEntry::new_tie_breaker(field_name_str.to_string()))
     }
 
+    /// Adds a generated sequential ID field to the schema.
+    ///
+    /// Panics when field already exists.
+    pub fn add_sequential_id_field(
+        &mut self,
+        field_name_str: &str,
+        options: super::SequentialIdOptions,
+    ) -> Field {
+        self.add_field(FieldEntry::new_sequential_id(
+            field_name_str.to_string(),
+            options,
+        ))
+    }
+
     /// Adds a new i64 field.
     /// Returns the associated field handle
     ///

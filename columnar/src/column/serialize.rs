@@ -26,13 +26,30 @@ pub fn serialize_column_mappable_to_u128<T: MonotonicallyMappableToU128>(
     Ok(())
 }
 
+pub fn random_sequential_id_32_start(num_docs: u32) -> i64 {
+    // TODO: Lift this temporary i32 limit once downstream consumers support the full i64 range.
+    let max_start = i32::MAX as i64 - num_docs as i64;
+    rand::rng().random_range(i32::MIN as i64..=max_start)
+}
+
+pub fn random_sequential_id_128_start(num_docs: u32) -> u128 {
+    let max_start = u128::MAX - u128::from(num_docs);
+    rand::rng().random_range(0..=max_start)
+}
+
 pub(crate) fn serialize_generated_tie_breaker_column(
     num_docs: u32,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    // TODO: Lift this temporary i32 limit once downstream consumers support the full i64 range.
-    let max_start = i32::MAX as i64 - num_docs as i64;
-    let start: i64 = rand::rng().random_range(i32::MIN as i64..=max_start);
+    let start = random_sequential_id_32_start(num_docs);
+    serialize_generated_tie_breaker_column_with_start(start, num_docs, output)
+}
+
+pub(crate) fn serialize_generated_tie_breaker_column_with_start(
+    start: i64,
+    num_docs: u32,
+    output: &mut impl Write,
+) -> io::Result<()> {
     let end = start + num_docs as i64;
     let values = start..end;
     let column_index_num_bytes = serialize_column_index(SerializableColumnIndex::Full, output)?;
@@ -45,6 +62,25 @@ pub(crate) fn serialize_generated_tie_breaker_column(
         ],
         output,
     )?;
+    output.write_all(&column_index_num_bytes.to_le_bytes())?;
+    Ok(())
+}
+
+pub(crate) fn serialize_generated_tie_breaker_u128_column(
+    num_docs: u32,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let start = random_sequential_id_128_start(num_docs);
+    serialize_generated_tie_breaker_u128_column_with_start(start, num_docs, output)
+}
+
+pub(crate) fn serialize_generated_tie_breaker_u128_column_with_start(
+    start: u128,
+    num_docs: u32,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let column_index_num_bytes = serialize_column_index(SerializableColumnIndex::Full, output)?;
+    crate::column_values::serialize_contiguous_column_values_u128(start, num_docs, output)?;
     output.write_all(&column_index_num_bytes.to_le_bytes())?;
     Ok(())
 }

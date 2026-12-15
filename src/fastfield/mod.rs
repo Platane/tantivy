@@ -1414,4 +1414,92 @@ mod tests {
         let vals: Vec<i64> = column.values_for_doc(0u32).collect();
         assert_eq!(&vals, &[33]);
     }
+
+    #[test]
+    fn test_sequential_id_128_fast_and_indexed_across_merge() -> crate::Result<()> {
+        use std::collections::HashMap;
+        use std::net::Ipv6Addr;
+
+        use crate::collector::TopDocs;
+        use crate::query::TermQuery;
+        use crate::schema::{
+            IndexRecordOption, SequentialIdOptions, SequentialIdSize, Term, Value, STORED,
+        };
+
+        let mut schema_builder = Schema::builder();
+        let key_field = schema_builder.add_u64_field("key", STORED);
+        let fast_only_field = schema_builder.add_sequential_id_field(
+            "seq_fast",
+            SequentialIdOptions::fast(SequentialIdSize::Bits128),
+        );
+        let fast_idx_field = schema_builder.add_sequential_id_field(
+            "seq_idx",
+            SequentialIdOptions::fast(SequentialIdSize::Bits128).set_indexed(true),
+        );
+        let schema = schema_builder.build();
+        assert!(schema.get_field_entry(fast_only_field).is_fast());
+        assert!(!schema.get_field_entry(fast_only_field).is_indexed());
+        assert!(!schema.get_field_entry(fast_only_field).is_stored());
+        assert!(schema.get_field_entry(fast_idx_field).is_fast());
+        assert!(schema.get_field_entry(fast_idx_field).is_indexed());
+        assert!(!schema.get_field_entry(fast_idx_field).is_stored());
+
+        let index = Index::create_in_ram(schema);
+        let mut writer: IndexWriter = index.writer_for_tests()?;
+        writer.set_merge_policy(Box::new(NoMergePolicy));
+        for seg in 0u64..3 {
+            for i in 0u64..10 {
+                writer.add_document(doc!(key_field => seg * 100 + i))?;
+            }
+            writer.commit()?;
+        }
+
+        let reader = index.reader()?;
+        let searcher = reader.searcher();
+        assert_eq!(searcher.segment_readers().len(), 3);
+
+        let mut before_fast: HashMap<u64, Ipv6Addr> = HashMap::new();
+        let mut before_idx: HashMap<u64, Ipv6Addr> = HashMap::new();
+        for seg_reader in searcher.segment_readers() {
+            let col_fast = seg_reader.fast_fields().ip_addr("seq_fast")?;
+            let col_idx = seg_reader.fast_fields().ip_addr("seq_idx")?;
+            let store = seg_reader.get_store_reader(1)?;
+            for doc_id in 0..seg_reader.max_doc() {
+                let doc: TantivyDocument = store.get(doc_id)?;
+                let key = doc.get_first(key_field).unwrap().as_u64().unwrap();
+                let vf = col_fast.first(doc_id).unwrap();
+                let vi = col_idx.first(doc_id).unwrap();
+                before_fast.insert(key, vf);
+                before_idx.insert(key, vi);
+                // Verify inverted index lookup works before merge
+                let q = TermQuery::new(Term::from_field_ip_addr(fast_idx_field, vi), IndexRecordOption::Basic);
+                let hits = searcher.search(&q, &TopDocs::with_limit(5).order_by_score())?;
+                assert_eq!(hits.len(), 1);
+            }
+        }
+        assert_eq!(before_fast.len(), 30);
+
+        // Merge all 3 segments into 1 and verify exact IDs survive in BOTH fast field and inverted index!
+        let seg_ids = index.searchable_segment_ids()?;
+        writer.merge(&seg_ids).wait()?;
+        reader.reload()?;
+        let searcher = reader.searcher();
+        assert_eq!(searcher.segment_readers().len(), 1);
+        let seg_reader = searcher.segment_reader(0);
+        let col_fast = seg_reader.fast_fields().ip_addr("seq_fast")?;
+        let col_idx = seg_reader.fast_fields().ip_addr("seq_idx")?;
+        let store = seg_reader.get_store_reader(1)?;
+        for doc_id in 0..seg_reader.max_doc() {
+            let doc: TantivyDocument = store.get(doc_id)?;
+            let key = doc.get_first(key_field).unwrap().as_u64().unwrap();
+            assert_eq!(col_fast.first(doc_id).unwrap(), before_fast[&key]);
+            let vi = col_idx.first(doc_id).unwrap();
+            assert_eq!(vi, before_idx[&key]);
+            let q = TermQuery::new(Term::from_field_ip_addr(fast_idx_field, vi), IndexRecordOption::Basic);
+            let hits = searcher.search(&q, &TopDocs::with_limit(5).order_by_score())?;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].1.doc_id, doc_id);
+        }
+        Ok(())
+    }
 }

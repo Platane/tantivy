@@ -216,6 +216,32 @@ impl CompactSpaceCompressor {
         }
     }
 
+    /// Builds a compressor for a single contiguous range `start..start + num_vals` without sorting.
+    pub fn from_contiguous_range(start: u128, num_vals: u32) -> Self {
+        if num_vals == 0 {
+            return Self::train_from(std::iter::empty());
+        }
+        let end = start + u128::from(num_vals - 1);
+        let compact_space = CompactSpace {
+            ranges_mapping: vec![RangeMapping {
+                value_range: start..=end,
+                compact_start: 1,
+            }],
+        };
+        let amplitude_compact_space = compact_space.amplitude_compact_space();
+        let num_bits = tantivy_bitpacker::compute_num_bits(amplitude_compact_space as u64);
+        CompactSpaceCompressor {
+            params: IPCodecParams {
+                compact_space,
+                bit_unpacker: BitUnpacker::new(num_bits),
+                min_value: start,
+                max_value: end,
+                num_vals,
+                num_bits,
+            },
+        }
+    }
+
     fn write_footer(self, writer: &mut impl Write) -> io::Result<()> {
         let writer = &mut CountingWriter::wrap(writer);
         self.params.serialize(writer)?;
